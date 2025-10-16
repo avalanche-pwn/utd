@@ -3,12 +3,17 @@ package main
 import (
 	"fmt"
 	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/avalanche-pwn/utd/pkg/cmdline"
 	"github.com/avalanche-pwn/utd/pkg/srv"
 )
 
 func main() {
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
 
 	var pf cmdline.Flags
 	pf.ParseFlags()
@@ -26,5 +31,6 @@ func main() {
 	defer client.Close()
 
 	client.InitializeDAP()
-	client.ServeBlocking()
+	client.Serve()
+	<-sigs
 }

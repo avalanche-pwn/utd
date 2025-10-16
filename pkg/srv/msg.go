@@ -28,11 +28,11 @@ type Response[T any] struct {
 	Body       T
 }
 
-type BaseRespone = Response[json.RawMessage]
+type BaseResponse = Response[json.RawMessage]
 
 type internalResponse struct {
 	Err    error
-	Result *BaseRespone
+	Result *BaseResponse
 }
 
 type InitializeRequestArguments struct {

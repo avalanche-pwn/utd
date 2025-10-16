@@ -1,10 +1,14 @@
 package srv
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"net"
+	"io"
 	"log/slog"
+	"net"
+	"sync"
 )
 
 const MaxConcurentRequests = 100
@@ -12,9 +16,11 @@ const MaxConcurentRequests = 100
 type ClientSrv struct {
 	conn         net.Conn
 	seqNum       int16
-	exit         chan bool
 	sendQueue    chan Request[any]
 	recvRawQueue chan string
+	cancleCtx    context.Context
+	cancle       context.CancelFunc
+	wg           sync.WaitGroup
 }
 
 func (client *ClientSrv) Initialize(port string) error {
@@ -22,14 +28,16 @@ func (client *ClientSrv) Initialize(port string) error {
 	var err error
 	client.conn, err = net.Dial("tcp", port)
 	client.seqNum = 0
-	client.exit = make(chan bool)
 	client.recvRawQueue = make(chan string)
+	client.cancleCtx, client.cancle = context.WithCancel(context.Background())
 	return err
 }
 
 func (client *ClientSrv) Close() {
-	client.exit <- true
+	client.cancle()
+	slog.Info("Awaiting for ClientSrv goroutines to end")
 	client.conn.Close()
+	client.wg.Wait()
 }
 
 func sendRequest[T any](client *ClientSrv, message Request[T]) int16 {
@@ -41,6 +49,7 @@ func sendRequest[T any](client *ClientSrv, message Request[T]) int16 {
 	// client.responses[message.Seq] = make(chan internalResponse)
 	res, error := json.Marshal(message)
 	if error != nil {
+		// BUG(avalanche-pwn): Gracefull handling of this panic
 		panic("dupa")
 	}
 	length := len(res)
@@ -71,9 +80,31 @@ func (client *ClientSrv) InitializeDAP() {
 }
 
 func (client *ClientSrv) reader() {
+	defer client.wg.Done()
 	for {
+
 		var length int
-		fmt.Fscanf(client.conn, "Content-Length: %d\r\n\r\n", &length)
+		_, err := fmt.Fscanf(client.conn, "Content-Length: %d\r\n\r\n", &length)
+
+		// This goes after the Fscanf and before error handling
+		// This is because on ClientSrv.Close we close the socket connection
+		// and here we silence this error (as it's not important because we're exiting)
+		select {
+		case <-client.cancleCtx.Done():
+			return
+		default:
+		}
+
+		if err != nil {
+			if errors.Is(err, io.ErrUnexpectedEOF) {
+				slog.Error("Got EOF on read")
+				client.cancle()
+				return
+			}
+			slog.Warn("Improper response format", "error", err)
+			continue
+		}
+
 		slog.Debug("Receiving data", slog.Int("excepted_length", length))
 
 		buffer := make([]byte, length)
@@ -86,7 +117,9 @@ func (client *ClientSrv) recvJson(json string) {
 	slog.Debug("Received", slog.String("data", json))
 }
 
-func (client *ClientSrv) ServeBlocking() {
+func (client *ClientSrv) serveBlocking() {
+	defer client.wg.Done()
+	client.wg.Add(1)
 	go client.reader()
 	for {
 		select {
@@ -94,12 +127,14 @@ func (client *ClientSrv) ServeBlocking() {
 			sendRequest(client, message)
 		case message := <-client.recvRawQueue:
 			client.recvJson(message)
-		case <-client.exit:
+		case <-client.cancleCtx.Done():
+			slog.Info("Finishing serving")
 			return
 		}
 	}
 }
 
 func (client *ClientSrv) Serve() {
-	go client.ServeBlocking()
+	client.wg.Add(1)
+	go client.serveBlocking()
 }
