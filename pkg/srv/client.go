@@ -18,6 +18,7 @@ type ClientSrv struct {
 	seqNum       int16
 	sendQueue    chan Request[any]
 	recvRawQueue chan string
+	finished     chan bool
 	cancleCtx    context.Context
 	cancle       context.CancelFunc
 	wg           sync.WaitGroup
@@ -29,6 +30,7 @@ func (client *ClientSrv) Initialize(port string) error {
 	client.conn, err = net.Dial("tcp", port)
 	client.seqNum = 0
 	client.recvRawQueue = make(chan string)
+	client.finished = make(chan bool)
 	client.cancleCtx, client.cancle = context.WithCancel(context.Background())
 	return err
 }
@@ -77,6 +79,10 @@ func (client *ClientSrv) InitializeDAP() {
 	req.Arguments.SupportsStartDebuggingRequest = false
 	req.Arguments.SupportsANSIStyling = false
 	sendRequest(client, req)
+}
+
+func (client *ClientSrv) Wait() <-chan struct{}{
+	return client.cancleCtx.Done()
 }
 
 func (client *ClientSrv) reader() {
@@ -129,6 +135,7 @@ func (client *ClientSrv) serveBlocking() {
 			client.recvJson(message)
 		case <-client.cancleCtx.Done():
 			slog.Info("Finishing serving")
+			client.cancle()
 			return
 		}
 	}

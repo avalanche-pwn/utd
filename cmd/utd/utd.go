@@ -32,5 +32,10 @@ func main() {
 
 	client.InitializeDAP()
 	client.Serve()
-	<-sigs
+	select {
+	case <-sigs:
+		return
+	case <-client.Wait():
+		return
+	}
 }
